@@ -1,0 +1,1636 @@
+<!DOCTYPE html>
+<!--
+  LGA TRACON SCOPE
+  ────────────────
+  Center:  LaGuardia Airport, NY  (40.7769°N, 73.8740°W)
+  Ref:     22 N 6th St, Brooklyn  (lower-left of default view)
+  Data:    OpenSky Network ADS-B REST API
+
+  Serve locally to avoid CORS preflight:
+    python3 -m http.server 8080  →  http://localhost:8080
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LGA TRACON</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: #000d00;
+  overflow: hidden;
+  font-family: 'Courier New', Courier, monospace;
+  user-select: none;
+}
+
+#radar { display: block; cursor: crosshair; }
+
+/* ── Status bar ─────────────────────────────────────────── */
+#status {
+  position: fixed; bottom: 0; left: 0; right: 0; height: 22px;
+  background: #00080a;
+  border-top: 1px solid #004400;
+  display: flex; align-items: center;
+  padding: 0 12px; gap: 0;
+  font-size: 11px; color: #00bb44;
+  letter-spacing: 0.07em;
+}
+.si  { padding: 0 12px; }
+.sep { color: #003311; }
+#sr  { margin-left: auto; display: flex; }
+#s-upd { color: #006622; }
+
+/* ── Controls ─────────────────────────────────────────────── */
+#controls {
+  position: fixed; top: 10px; left: 10px;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.cr {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 10px; color: #007733; letter-spacing: 0.12em;
+}
+.lbl { min-width: 26px; }
+.btn {
+  background: transparent;
+  border: 1px solid #004400;
+  color: #007733;
+  font: 10px/1 'Courier New'; padding: 2px 7px;
+  cursor: pointer;
+}
+.btn:hover { background: #001a00; }
+.btn.on    { border-color: #009944; color: #00ee55; }
+.sel {
+  background: #001400; border: 1px solid #004400; color: #00ee55;
+  font: 10px 'Courier New'; padding: 2px 4px; cursor: pointer;
+  letter-spacing: 0.08em; max-width: 158px;
+}
+.sel:focus  { outline: none; border-color: #009944; }
+.sel.on     { border-color: #cc44bb; color: #ff7fd6; }
+.sel option { background: #001400; color: #00ee55; }
+
+/* ── Info panel ───────────────────────────────────────────── */
+#info {
+  position: fixed; top: 10px; right: 10px;
+  background: #00080a;
+  border: 1px solid #004400;
+  padding: 10px 12px; min-width: 215px;
+  display: none; font-size: 11px; color: #00bb44;
+}
+#info .cs {
+  font-size: 14px; font-weight: bold; color: #00ff55;
+  letter-spacing: 0.15em;
+  border-bottom: 1px solid #003300;
+  padding-bottom: 6px; margin-bottom: 8px;
+}
+#info .r { display: flex; justify-content: space-between; margin: 3px 0; gap: 12px; }
+#info .k { color: #004422; }
+#info .v { color: #00ee55; }
+#info .emg { color: #ff3333; font-weight: bold; margin-top: 7px; }
+
+/* ── Legend ───────────────────────────────────────────────── */
+#legend {
+  position: fixed; bottom: 32px; right: 10px;
+  font-size: 9px; text-align: right; line-height: 1.75;
+  letter-spacing: 0.07em;
+}
+#legend .leg-appr { color: rgba(0,190,210,0.5); }
+#legend .leg-dep  { color: rgba(200,200,0,0.5);  }
+#legend .leg-proc { color: rgba(255,130,230,0.75); }
+#legend .leg-ac   { color: #004422; }
+</style>
+</head>
+<body>
+
+<canvas id="radar"></canvas>
+
+<div id="status">
+  <span class="si" id="s-time">00:00:00Z</span>
+  <span class="sep">│</span>
+  <span class="si">LGA TRACON</span>
+  <span class="sep">│</span>
+  <span class="si">KLGA — LaGuardia Airport</span>
+  <div id="sr">
+    <span class="si" id="s-ac">AIR:0 GND:0</span>
+    <span class="sep">│</span>
+    <span class="si" id="s-rng">RNG 12NM</span>
+    <span class="sep">│</span>
+    <span class="si" id="s-upd">CONNECTING…</span>
+  </div>
+</div>
+
+<div id="controls">
+  <div class="cr">
+    <span class="lbl">RNG</span>
+    <button class="btn on" id="b-dn">–</button>
+    <span id="rng-lbl" style="min-width:38px;text-align:center;color:#00ee55">12NM</span>
+    <button class="btn on" id="b-up">+</button>
+  </div>
+  <div class="cr">
+    <span class="lbl">GND</span>
+    <button class="btn on" id="b-gnd">SHOW</button>
+    <span class="lbl" style="margin-left:4px">TRK</span>
+    <button class="btn on" id="b-trk">ON</button>
+  </div>
+  <div class="cr">
+    <span class="lbl">VEC</span>
+    <button class="btn on" id="b-vec">2MIN</button>
+    <span class="lbl" style="margin-left:4px">LBL</span>
+    <button class="btn on" id="b-lbl">FULL</button>
+  </div>
+  <div class="cr">
+    <span class="lbl">PROC</span>
+    <button class="btn on" id="b-proc">SHOW</button>
+    <span class="lbl" style="margin-left:4px">RTH</span>
+    <button class="btn on" id="b-heat">ON</button>
+  </div>
+  <div class="cr">
+    <span class="lbl">APPR</span>
+    <select class="sel" id="appr-sel">
+      <option value="">— NONE —</option>
+    </select>
+  </div>
+  <div class="cr" style="border-top:1px solid #003311;margin-top:4px;padding-top:4px">
+    <span class="lbl">ASP</span>
+    <button class="btn" id="b-asp">OFF</button>
+    <span class="lbl" style="margin-left:4px">SUA</span>
+    <button class="btn" id="b-sua">OFF</button>
+  </div>
+  <div class="cr">
+    <span class="lbl">NAV</span>
+    <button class="btn" id="b-nav">OFF</button>
+    <span class="lbl" style="margin-left:4px">FIX</span>
+    <button class="btn" id="b-fix">OFF</button>
+  </div>
+  <div class="cr">
+    <span class="lbl">OBS</span>
+    <button class="btn" id="b-obs">OFF</button>
+    <span class="lbl" style="margin-left:4px">GEO</span>
+    <button class="btn" id="b-geo">OFF</button>
+  </div>
+  <div class="cr" style="color:#002a11;font-size:9px;margin-top:2px">
+    +/– · G·T·V·P·H · ESC<br>A·S·N·F·O·C layers
+  </div>
+</div>
+
+<div id="info">
+  <div class="cs" id="i-cs">—</div>
+  <div id="i-body"></div>
+</div>
+
+<div id="legend">
+  <span class="leg-appr">─ ─ APPROACH LANE</span><br>
+  <span class="leg-dep">─ ─ DEPARTURE LANE</span><br>
+  <span class="leg-proc">◇ APPR FIX &nbsp; ◆ FAF</span><br>
+  <span class="leg-ac">■ AIRBORNE &nbsp; × SURFACE</span><br>
+  <span class="leg-ac">─── VEL VEC (2MIN)</span><br>
+  <span class="leg-ac">CLICK TARGET TO SELECT</span>
+</div>
+
+<script>
+'use strict';
+// ═══════════════════════════════════════════════════════════════
+//  CONFIGURATION — centered on KLGA
+// ═══════════════════════════════════════════════════════════════
+const CENTER_LAT = 40.7769;   // LaGuardia Airport
+const CENTER_LON = -73.8740;
+const DEG2RAD    = Math.PI / 180;
+const FETCH_MS   = 10000;
+const MAX_TRACKS = 8;
+const VEC_SEC    = 120;
+
+// KLGA runway true headings from FAA/SkyVector survey data:
+//   Rwy 04/22: 032°/212° true  (mag designation 040°/220° reflects older ~8°W variation)
+//   Rwy 13/31: 122°/302° true  (mag designation 130°/310°)
+// ADS-B track (OpenSky field 10) is TRUE, so approach lines must use TRUE bearings.
+const MAG_VAR = 13; // NOAA WMM 2025 (~13°W); runway designations predate this
+
+const RANGE_STEPS = [5, 8, 10, 12, 15, 20, 25, 30, 40];
+
+// ── Optional layer data sources ────────────────────────────────
+const FAA_BASE = 'https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services';
+// Envelope bbox ~45 nm around LGA: minX,minY,maxX,maxY (WGS84)
+const FAA_GEO  = 'geometry=-75.5,40.2,-72.5,41.8' +
+  '&geometryType=esriGeometryEnvelope&spatialRel=esriSpatialRelIntersects' +
+  '&outSR=4326&inSR=4326&f=geojson';
+
+// ── Reference point: 22 N 6th St, Brooklyn ───────────────────────
+const BROOKLYN = { lat: 40.7195, lon: -73.9641 };
+
+// ── LGA runway thresholds ─────────────────────────────────────────
+// Coordinates: FAA NFDC / SkyVector surveyed threshold positions.
+// True headings: from FAA/SkyVector survey (032°/122° actual, not 040°-13°=027°).
+// magHdg = published magnetic heading (shown as label on scope)
+// trueHdg = surveyed true heading used for all bearing math & runway symbol
+const THR = {
+  rwy04: { lat: 40.7692, lon: -73.8842, magHdg:  40, trueHdg:  32, rwy: '04' },  // SW end
+  rwy22: { lat: 40.7855, lon: -73.8707, magHdg: 220, trueHdg: 212, rwy: '22' },  // NE end
+  rwy13: { lat: 40.7823, lon: -73.8785, magHdg: 130, trueHdg: 122, rwy: '13' },  // NW end
+  rwy31: { lat: 40.7720, lon: -73.8572, magHdg: 310, trueHdg: 302, rwy: '31' },  // SE end
+};
+
+// ── Secondary airports within typical scope range ─────────────────
+const AIRPORTS = [
+  { id:'KJFK', lbl:'JFK', lat:40.6413, lon:-73.7781, rwys:[135,40]  },
+  { id:'KTEB', lbl:'TEB', lat:40.8501, lon:-74.0608, rwys:[ 10]     },
+  { id:'KEWR', lbl:'EWR', lat:40.6895, lon:-74.1745, rwys:[290,220] },
+  { id:'KCDW', lbl:'CDW', lat:40.8753, lon:-74.2814, rwys:[280]     },
+  { id:'KFRG', lbl:'FRG', lat:40.7288, lon:-73.4133, rwys:[195]     },
+];
+
+// ── Instrument approaches ─────────────────────────────────────────
+// Fix coordinates are real FAA DesignatedPoint waypoints lying on each
+// runway's surveyed final approach course; sequenced outermost (IAF) →
+// inbound → runway threshold. role: IAF = initial approach fix,
+// FAF = final approach fix (≈5 nm), RWY = landing threshold.
+const APPROACHES = [
+  { id: 'i22', label: 'ILS/RNAV RWY 22', rwy: '22', fixes: [
+    { n: 'YOMAN', lat: 40.93704, lon: -73.74498, r: 'IAF' },
+    { n: 'CEPOG', lat: 40.89335, lon: -73.78236 },
+    { n: 'GREKO', lat: 40.86547, lon: -73.80441, r: 'FAF' },
+    { n: 'ALEKS', lat: 40.83100, lon: -73.83299 },
+    { n: 'KYLIE', lat: 40.81369, lon: -73.84732 },
+    { n: 'RW22',  lat: 40.7855,  lon: -73.8707, r: 'RWY' },
+  ]},
+  { id: 'r04', label: 'RNAV RWY 04', rwy: '04', fixes: [
+    { n: 'GRENE', lat: 40.62817, lon: -74.00030, r: 'IAF' },
+    { n: 'PORRT', lat: 40.68571, lon: -73.94912, r: 'FAF' },
+    { n: 'DNNIS', lat: 40.69939, lon: -73.94169 },
+    { n: 'DIALS', lat: 40.71558, lon: -73.92677 },
+    { n: 'WIGOM', lat: 40.74225, lon: -73.90540 },
+    { n: 'RW04',  lat: 40.7692,  lon: -73.8842, r: 'RWY' },
+  ]},
+  { id: 'i13', label: 'ILS/RNAV RWY 13', rwy: '13', fixes: [
+    { n: 'GOLFF', lat: 40.88497, lon: -74.09435, r: 'IAF' },
+    { n: 'PAYMI', lat: 40.85901, lon: -74.03954 },
+    { n: 'STEED', lat: 40.83111, lon: -73.98093, r: 'FAF' },
+    { n: 'LAKIE', lat: 40.82914, lon: -73.97679 },
+    { n: 'HULBI', lat: 40.81271, lon: -73.94229 },
+    { n: 'COROR', lat: 40.80358, lon: -73.92313 },
+    { n: 'RW13',  lat: 40.7823,  lon: -73.8785, r: 'RWY' },
+  ]},
+  { id: 'i31', label: 'ILS RWY 31', rwy: '31', fixes: [
+    { n: 'CHALN', lat: 40.67439, lon: -73.65327, r: 'IAF' },
+    { n: 'RUSHY', lat: 40.69675, lon: -73.70097 },
+    { n: 'ZARID', lat: 40.72774, lon: -73.76442, r: 'FAF' },
+    { n: 'RW31',  lat: 40.7720,  lon: -73.8572, r: 'RWY' },
+  ]},
+];
+
+// ── Colors ────────────────────────────────────────────────────────
+const C = {
+  bg:          '#000d00',
+  ring:        'rgba(0, 110, 28, 0.20)',
+  ringBorder:  'rgba(0, 120, 30, 0.50)',
+  ringTick:    'rgba(0, 110, 28, 0.40)',
+  ringLabel:   'rgba(0, 155, 40, 0.48)',
+  cardinalLbl: 'rgba(0, 120, 30, 0.38)',
+  // LGA primary runway
+  runway:      'rgba(0, 210, 60, 0.80)',
+  rwyHdgLabel: 'rgba(0, 220, 70, 0.65)',
+  // Procedure lines
+  approach:    'rgba(0, 190, 210, 0.40)',  // teal — inbound
+  approachLbl: 'rgba(0, 200, 220, 0.60)',
+  departure:   'rgba(200, 200, 0, 0.30)',  // amber — outbound
+  departureLbl:'rgba(210, 210, 0, 0.55)',
+  // Selected approach overlay (magenta — stands out from teal/green)
+  apprRoute:   'rgba(255, 80, 215, 0.85)',
+  apprFix:     'rgba(255, 130, 230, 0.95)',
+  apprFixFill: 'rgba(255, 80, 215, 0.55)',
+  apprLbl:     'rgba(255, 160, 235, 0.98)',
+  apprRole:    'rgba(255, 110, 205, 0.75)',
+  // Distance tick marks on centerlines
+  clTick:      'rgba(0, 170, 190, 0.35)',
+  // Secondary airports
+  airport:     '#006028',
+  apLabel:     '#009940',
+  // Aircraft
+  aircraft:    '#00ff55',
+  vec:         'rgba(0, 200, 55, 0.55)',
+  trackDot:    'rgba(0, 150, 40, 0.55)',
+  ground:      'rgba(210, 210, 0, 0.85)',
+  groundDot:   'rgba(170, 170, 0, 0.40)',
+  selected:    '#ffffff',
+  selHalo:     'rgba(255,255,255,0.12)',
+  dataBlock:   '#00ff55',
+  leaderLine:  'rgba(0, 175, 50, 0.28)',
+  emergency:   '#ff3333',
+  nordo:       '#ffaa00',
+  coast:       'rgba(0, 175, 50, 0.40)',
+  coastBlk:    'rgba(0, 150, 40, 0.55)',
+  center:      'rgba(0, 255, 80, 0.80)',
+  // Brooklyn reference
+  brooklyn:    'rgba(255, 220, 80, 0.70)',
+  brooklynLbl: 'rgba(220, 190, 60, 0.65)',
+};
+
+// ═══════════════════════════════════════════════════════════════
+//  STATE
+// ═══════════════════════════════════════════════════════════════
+let canvas, ctx, W, H, cx, cy, scale;
+let rngIdx      = RANGE_STEPS.indexOf(12);
+let maxRangeNm  = 12;
+let aircraft    = {};
+let tracks      = {};
+let flashSet    = new Set();
+let selectedIcao = null;
+let fetchPending = false;
+let acTypeCache  = {};   // icao24 → { type, typeLong, reg, owner } or null
+let displayPos   = {};   // icao24 → {lat, lon} smoothed display position
+let routeHistory = {};   // icao24 → [{lat,lon}|null, …]  null = segment break
+let showGround   = true;
+let showTracks   = true;
+let showVec      = true;
+let showFullLbl  = true;
+let showProc     = true;
+let showHeat     = true;
+let selectedAppr = null;   // id of approach overlaid, or null
+let lastTs       = 0;
+
+const layerState = {
+  airspace:  { show: false, data: null, fetching: false },
+  sua:       { show: false, data: null, fetching: false },
+  navaids:   { show: false, data: null, fetching: false },
+  fixes:     { show: false, data: null, fetching: false },
+  obstacles: { show: false, data: null, fetching: false },
+  geo:       { show: false, data: null, fetching: false },
+};
+
+// ═══════════════════════════════════════════════════════════════
+//  COORDINATE MATH
+// ═══════════════════════════════════════════════════════════════
+function ll2xy(lat, lon) {
+  const dyNm = (lat - CENTER_LAT) * 60;
+  const dxNm = (lon - CENTER_LON) * 60 * Math.cos(CENTER_LAT * DEG2RAD);
+  return { x: cx + dxNm * scale, y: cy - dyNm * scale };
+}
+
+function distNm(lat, lon) {
+  const dy = (lat - CENTER_LAT) * 60;
+  const dx = (lon - CENTER_LON) * 60 * Math.cos(CENTER_LAT * DEG2RAD);
+  return Math.sqrt(dy*dy + dx*dx);
+}
+
+// Offset a lat/lon by (distNm) along (bearingDeg) true
+function offsetLL(lat, lon, bearingDeg, nm) {
+  const rad  = bearingDeg * DEG2RAD;
+  const dlat = nm * Math.cos(rad) / 60;
+  const dlon = nm * Math.sin(rad) / (60 * Math.cos(lat * DEG2RAD));
+  return { lat: lat + dlat, lon: lon + dlon };
+}
+
+// Dead-reckon the true target position from the last known API fix.
+// posTime is when the position was last measured; we extrapolate forward
+// from that timestamp so positions don't snap on each data refresh.
+function deadReckon(ac, nowSec) {
+  if (ac.lat == null || ac.lon == null) return null;
+  if (!ac.hdg || !ac.spd || ac.spd < 1 || ac.onGround) {
+    return { lat: ac.lat, lon: ac.lon };
+  }
+  const age = Math.min(nowSec - (ac.posTime || nowSec), 30);
+  return offsetLL(ac.lat, ac.lon, ac.hdg, ac.spd / 3600 * age);  // spd in kts → nm/s
+}
+
+// Return a smoothed display position that lerps toward the dead-reckoned
+// target each frame.  Eliminates the visible snap when new data arrives.
+// dt = seconds since last frame.
+function getDisplayPos(icao, ac, nowSec, dt) {
+  const target = deadReckon(ac, nowSec);
+  if (!target) return null;
+
+  if (!displayPos[icao]) {
+    // First appearance — snap immediately
+    displayPos[icao] = { lat: target.lat, lon: target.lon };
+    return displayPos[icao];
+  }
+
+  const dp = displayPos[icao];
+  // Use a fast convergence rate: ~5× per second → reaches 99% in ~1 s
+  const alpha = Math.min(1, dt * 5);
+  dp.lat += (target.lat - dp.lat) * alpha;
+  dp.lon += (target.lon - dp.lon) * alpha;
+  return dp;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  DRAWING — BACKGROUND
+// ═══════════════════════════════════════════════════════════════
+function drawBackground() {
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, H);
+}
+
+// ── Range rings ───────────────────────────────────────────────
+function drawRings() {
+  const step = maxRangeNm <= 10 ? 2 : maxRangeNm <= 20 ? 5 : 10;
+
+  ctx.setLineDash([3, 7]);
+  ctx.lineWidth = 1;
+  for (let nm = step; nm <= maxRangeNm; nm += step) {
+    const r = nm * scale;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = C.ring;
+    ctx.stroke();
+
+    ctx.fillStyle = C.ringLabel;
+    ctx.font = '9px Courier New';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(nm, cx, cy - r + 13);
+  }
+  ctx.setLineDash([]);
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, maxRangeNm * scale, 0, Math.PI * 2);
+  ctx.strokeStyle = C.ringBorder;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Azimuth ticks
+  const outerR = maxRangeNm * scale;
+  ctx.lineWidth = 1;
+  for (let deg = 0; deg < 360; deg += 10) {
+    const rad = (deg - 90) * DEG2RAD;
+    const len = deg % 30 === 0 ? 10 : 5;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(rad) * (outerR-len), cy + Math.sin(rad) * (outerR-len));
+    ctx.lineTo(cx + Math.cos(rad) *  outerR,      cy + Math.sin(rad) *  outerR);
+    ctx.strokeStyle = C.ringTick;
+    ctx.stroke();
+
+    if (deg % 30 === 0) {
+      const lr = outerR + 15;
+      ctx.fillStyle = C.cardinalLbl;
+      ctx.font = '9px Courier New';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(deg).padStart(3,'0'),
+        cx + Math.cos(rad)*lr, cy + Math.sin(rad)*lr);
+    }
+  }
+
+  const lr2 = outerR + 28;
+  ctx.font = 'bold 12px Courier New';
+  ctx.fillStyle = 'rgba(0,120,30,0.42)';
+  [['N',0],['E',90],['S',180],['W',270]].forEach(([l,d]) => {
+    const rad = (d-90) * DEG2RAD;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(l, cx + Math.cos(rad)*lr2, cy + Math.sin(rad)*lr2);
+  });
+  ctx.textBaseline = 'alphabetic';
+}
+
+// ── Center marker ─────────────────────────────────────────────
+function drawCenter() {
+  const s = 7;
+  ctx.strokeStyle = C.center;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx-s, cy); ctx.lineTo(cx+s, cy);
+  ctx.moveTo(cx, cy-s); ctx.lineTo(cx, cy+s);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 4, 0, Math.PI*2);
+  ctx.strokeStyle = 'rgba(0,255,80,0.35)';
+  ctx.stroke();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  DRAWING — LGA RUNWAYS + PROCEDURE LINES
+// ═══════════════════════════════════════════════════════════════
+
+// Draw a small arrowhead at (x,y) pointing in direction (angleDeg screen-angle)
+function drawArrow(x, y, angleDeg, size, color) {
+  const rad = angleDeg * DEG2RAD;
+  const ax  = Math.cos(rad), ay = Math.sin(rad);
+  const px  = -ay, py = ax; // perpendicular
+  ctx.beginPath();
+  ctx.moveTo(x + ax*size,        y + ay*size);
+  ctx.lineTo(x - ax*size + px*size*0.5, y - ay*size + py*size*0.5);
+  ctx.lineTo(x - ax*size - px*size*0.5, y - ay*size - py*size*0.5);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+// Draw a dashed line through a sequence of lat/lon points
+function drawLatLonPath(pts, color, dash) {
+  if (pts.length < 2) return;
+  const screenPts = pts.map(p => ll2xy(p.lat, p.lon));
+  ctx.setLineDash(dash || []);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(screenPts[0].x, screenPts[0].y);
+  for (let i = 1; i < screenPts.length; i++) {
+    ctx.lineTo(screenPts[i].x, screenPts[i].y);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+// Draw distance tick marks along a centerline from a threshold
+// perpendicular to the centerline, every 1nm, labeled at 5nm intervals
+function drawCentrelineTicks(thrLat, thrLon, bearingDeg, maxNm, tickColor, labelColor) {
+  const perp = bearingDeg + 90; // perpendicular direction
+  const tickLen = 0.10;         // nm length of tick mark (half each side)
+
+  for (let nm = 1; nm <= maxNm; nm++) {
+    const pt   = offsetLL(thrLat, thrLon, bearingDeg, nm);
+    const pt1  = offsetLL(pt.lat, pt.lon, perp,  tickLen);
+    const pt2  = offsetLL(pt.lat, pt.lon, perp, -tickLen);
+    const s1   = ll2xy(pt1.lat, pt1.lon);
+    const s2   = ll2xy(pt2.lat, pt2.lon);
+
+    ctx.strokeStyle = tickColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(s1.x, s1.y);
+    ctx.lineTo(s2.x, s2.y);
+    ctx.stroke();
+
+    // Label at 5nm intervals
+    if (nm % 5 === 0) {
+      const ctr = ll2xy(pt.lat, pt.lon);
+      // Offset label perpendicular to centerline so it doesn't overlap
+      const lx = ctr.x + Math.cos((perp-90) * DEG2RAD) * 12;
+      const ly = ctr.y + Math.sin((perp-90) * DEG2RAD) * 12;
+      ctx.fillStyle = labelColor;
+      ctx.font = '8px Courier New';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(nm, lx, ly);
+    }
+  }
+  ctx.textBaseline = 'alphabetic';
+}
+
+function drawProcedures() {
+  if (!showProc) return;
+
+  // ── LGA Runways (physical pavement) ──────────────────────────
+  // Drawn as thick lines between opposite thresholds
+  const runwayPairs = [
+    [THR.rwy04, THR.rwy22],
+    [THR.rwy13, THR.rwy31],
+  ];
+  runwayPairs.forEach(([a, b]) => {
+    const pa = ll2xy(a.lat, a.lon);
+    const pb = ll2xy(b.lat, b.lon);
+    ctx.strokeStyle = C.runway;
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+  });
+
+  // ── Runway heading labels at each threshold ───────────────────
+  // Position using trueHdg (for correct screen angle); display magHdg (published).
+  Object.values(THR).forEach(thr => {
+    const { x, y } = ll2xy(thr.lat, thr.lon);
+    // Outward direction from airport center along true heading axis
+    const awayRad = (thr.trueHdg - 90) * DEG2RAD;
+    const offDist = 14;
+    const awayX = x + Math.cos(awayRad) * offDist;
+    const awayY = y + Math.sin(awayRad) * offDist;
+
+    ctx.fillStyle = C.rwyHdgLabel;
+    ctx.font = 'bold 9px Courier New';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`RWY ${thr.rwy}`, awayX, awayY);
+    ctx.fillStyle = 'rgba(0,190,55,0.5)';
+    ctx.font = '8px Courier New';
+    // Show magnetic heading — what's on the chart
+    ctx.fillText(`${String(thr.magHdg).padStart(3,'0')}° M`, awayX, awayY + 10);
+  });
+  ctx.textBaseline = 'alphabetic';
+
+  // ── Extended centerlines ──────────────────────────────────────
+  // For each runway, we draw:
+  //   Approach side: dashed teal line extending from threshold in the
+  //                  direction aircraft approach FROM (opposite runway hdg)
+  //   Departure side: dashed amber line extending from threshold in the
+  //                   runway heading direction (where departures track)
+  //
+  // Runway 31: aircraft approach from SE (bearing 130° from threshold 31)
+  //            departures track NW (bearing 310° from threshold 31 → same axis as approach to 13)
+  // The approach and departure centerlines overlap since they share the runway axis,
+  // so we color them distinctly and add arrows.
+
+  // All bearings are TRUE (surveyed from FAA/SkyVector threshold coordinates).
+  // apprBrg = bearing FROM threshold TOWARD the approach fix (direction aircraft come from).
+  // depBrg  = bearing FROM threshold AWAY from airport (departure direction).
+  const PROC_PAIRS = [
+    // Rwy 31: true landing hdg 302° → approach from 122° (ESE, over Jamaica Bay)
+    {
+      apprThr: THR.rwy31, apprBrg: 122, apprNm: 10, apprLabel: 'ILS 31',
+      depThr:  THR.rwy31, depBrg:  302, depNm:    6, depLabel:  'DEP 31',
+    },
+    // Rwy 13: true landing hdg 122° → approach from 302° (WNW, over NJ)
+    {
+      apprThr: THR.rwy13, apprBrg: 302, apprNm: 10, apprLabel: 'ILS 13',
+      depThr:  THR.rwy13, depBrg:  122, depNm:    6, depLabel:  'DEP 13',
+    },
+    // Rwy 22: true landing hdg 212° → approach from 032° (NNE, over Bronx)
+    {
+      apprThr: THR.rwy22, apprBrg:  32, apprNm:  8, apprLabel: 'RNAV 22',
+      depThr:  THR.rwy22, depBrg:  212, depNm:    5, depLabel:  'DEP 22',
+    },
+    // Rwy 04: true landing hdg 032° → approach from 212° (SSW, over Brooklyn/NJ)
+    {
+      apprThr: THR.rwy04, apprBrg: 212, apprNm:  8, apprLabel: 'RNAV 04',
+      depThr:  THR.rwy04, depBrg:   32, depNm:    5, depLabel:  'DEP 04',
+    },
+  ];
+
+  PROC_PAIRS.forEach(p => {
+    // ── Approach segment ──
+    const apprFar = offsetLL(p.apprThr.lat, p.apprThr.lon, p.apprBrg, p.apprNm);
+    drawLatLonPath(
+      [{ lat: p.apprThr.lat, lon: p.apprThr.lon }, apprFar],
+      C.approach, [5, 5]
+    );
+    drawCentrelineTicks(p.apprThr.lat, p.apprThr.lon, p.apprBrg,
+      p.apprNm, C.clTick, C.approachLbl);
+
+    // Arrowhead pointing TOWARD the runway (opposite of apprBrg)
+    const apprFarXY   = ll2xy(apprFar.lat, apprFar.lon);
+    const apprThreshold = ll2xy(p.apprThr.lat, p.apprThr.lon);
+    // Screen angle from far point toward threshold
+    const apprScreenAngle = Math.atan2(
+      apprThreshold.y - apprFarXY.y,
+      apprThreshold.x - apprFarXY.x
+    ) * (180 / Math.PI);
+    drawArrow(apprFarXY.x, apprFarXY.y, apprScreenAngle, 6, C.approach);
+
+    // Label at 85% of approach distance
+    const apprLblPt = offsetLL(p.apprThr.lat, p.apprThr.lon, p.apprBrg, p.apprNm * 0.82);
+    const lxy = ll2xy(apprLblPt.lat, apprLblPt.lon);
+    // Offset label slightly perpendicular
+    const perpAngle = (p.apprBrg + 90) * DEG2RAD;
+    ctx.fillStyle = C.approachLbl;
+    ctx.font = '9px Courier New';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(p.apprLabel, lxy.x + Math.cos(perpAngle) * 14, lxy.y + Math.sin(perpAngle) * 14);
+
+    // ── Departure segment ──
+    const depFar = offsetLL(p.depThr.lat, p.depThr.lon, p.depBrg, p.depNm);
+    drawLatLonPath(
+      [{ lat: p.depThr.lat, lon: p.depThr.lon }, depFar],
+      C.departure, [4, 6]
+    );
+
+    // Arrowhead pointing AWAY from runway (departure direction)
+    const depFarXY = ll2xy(depFar.lat, depFar.lon);
+    const depThrXY = ll2xy(p.depThr.lat, p.depThr.lon);
+    const depScreenAngle = Math.atan2(
+      depFarXY.y - depThrXY.y,
+      depFarXY.x - depThrXY.x
+    ) * (180 / Math.PI);
+    drawArrow(depFarXY.x, depFarXY.y, depScreenAngle, 6, C.departure);
+
+    // Label
+    const depLblPt = offsetLL(p.depThr.lat, p.depThr.lon, p.depBrg, p.depNm * 0.75);
+    const dlxy = ll2xy(depLblPt.lat, depLblPt.lon);
+    ctx.fillStyle = C.departureLbl;
+    ctx.font = '9px Courier New';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(p.depLabel, dlxy.x - Math.cos(perpAngle) * 14, dlxy.y - Math.sin(perpAngle) * 14);
+  });
+
+  ctx.textBaseline = 'alphabetic';
+
+  // ── LGA airport label ─────────────────────────────────────────
+  ctx.fillStyle = 'rgba(0, 220, 70, 0.70)';
+  ctx.font = 'bold 12px Courier New';
+  ctx.textAlign = 'center';
+  ctx.fillText('KLGA', cx, cy + 22);
+}
+
+// ── Selected instrument approach overlay ──────────────────────
+// Magenta route line through the published approach fixes into the
+// runway, with each fix highlighted (FAF as a filled diamond).
+function drawApproach() {
+  if (!selectedAppr) return;
+  const ap = APPROACHES.find(a => a.id === selectedAppr);
+  if (!ap) return;
+  const pts = ap.fixes.map(f => ({ ...f, ...ll2xy(f.lat, f.lon) }));
+  if (pts.length < 2) return;
+
+  ctx.save();
+
+  // ── Route line connecting the fixes ──
+  ctx.strokeStyle = C.apprRoute;
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin  = 'round';
+  ctx.setLineDash([10, 5]);
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // ── Direction arrow at the midpoint of each leg (pointing inbound) ──
+  for (let i = 1; i < pts.length; i++) {
+    const mx = (pts[i-1].x + pts[i].x) / 2;
+    const my = (pts[i-1].y + pts[i].y) / 2;
+    const ang = Math.atan2(pts[i].y - pts[i-1].y, pts[i].x - pts[i-1].x) * (180 / Math.PI);
+    drawArrow(mx, my, ang, 5, C.apprRoute);
+  }
+
+  // ── Fix markers + labels ──
+  pts.forEach(p => {
+    if (p.r === 'RWY') return;           // threshold is drawn by the runway layer
+    const isFAF = p.r === 'FAF';
+    const s = isFAF ? 7 : 5;
+
+    // Diamond: open for normal/IAF fixes, filled for the FAF
+    ctx.strokeStyle = C.apprFix;
+    ctx.fillStyle   = C.apprFixFill;
+    ctx.lineWidth   = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y - s);
+    ctx.lineTo(p.x + s, p.y);
+    ctx.lineTo(p.x, p.y + s);
+    ctx.lineTo(p.x - s, p.y);
+    ctx.closePath();
+    if (isFAF) ctx.fill();
+    ctx.stroke();
+
+    // Bright center dot
+    ctx.fillStyle = C.apprFix;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Name + role label, offset right of the fix
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 9px Courier New';
+    ctx.fillStyle = C.apprLbl;
+    ctx.fillText(p.n, p.x + s + 4, p.y - 4);
+    if (p.r) {
+      ctx.font = '7px Courier New';
+      ctx.fillStyle = C.apprRole;
+      ctx.fillText(p.r, p.x + s + 4, p.y + 5);
+    }
+  });
+
+  // ── Procedure title, anchored at the IAF ──
+  const iaf = pts[0];
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.font = 'bold 10px Courier New';
+  ctx.fillStyle = C.apprLbl;
+  ctx.fillText(ap.label, iaf.x + 9, iaf.y - 9);
+
+  ctx.textBaseline = 'alphabetic';
+  ctx.restore();
+}
+
+// ── Brooklyn reference marker ─────────────────────────────────
+function drawBrooklyn() {
+  const { x, y } = ll2xy(BROOKLYN.lat, BROOKLYN.lon);
+  const s = 5;
+
+  ctx.strokeStyle = C.brooklyn;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x-s, y-s); ctx.lineTo(x+s, y+s);
+  ctx.moveTo(x+s, y-s); ctx.lineTo(x-s, y+s);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, s + 2, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = C.brooklynLbl;
+  ctx.font = '8px Courier New';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('22 N 6TH', x, y + 8);
+  ctx.fillText('BROOKLYN', x, y + 17);
+  ctx.textBaseline = 'alphabetic';
+}
+
+// ── Secondary airports ────────────────────────────────────────
+function drawAirports() {
+  AIRPORTS.forEach(ap => {
+    if (distNm(ap.lat, ap.lon) > maxRangeNm + 10) return;
+    const { x, y } = ll2xy(ap.lat, ap.lon);
+
+    ctx.strokeStyle = C.airport;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ap.rwys.forEach(hdg => {
+      const rad = (hdg - 90) * DEG2RAD;
+      const len = 8;
+      ctx.beginPath();
+      ctx.moveTo(x - Math.cos(rad)*len, y - Math.sin(rad)*len);
+      ctx.lineTo(x + Math.cos(rad)*len, y + Math.sin(rad)*len);
+      ctx.stroke();
+    });
+
+    ctx.fillStyle = C.apLabel;
+    ctx.font = 'bold 10px Courier New';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(ap.lbl, x + 9, y - 4);
+    ctx.fillStyle = C.airport;
+    ctx.font = '8px Courier New';
+    ctx.fillText(ap.id, x + 9, y + 5);
+  });
+  ctx.textBaseline = 'alphabetic';
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  DRAWING — AIRCRAFT
+// ═══════════════════════════════════════════════════════════════
+function fmtFL(altFt) {
+  if (altFt == null) return '???';
+  return String(Math.round(altFt / 100)).padStart(3, '0');
+}
+function fmtSpd(kts) {
+  if (kts == null) return '???';
+  return String(Math.round(kts)).padStart(3, ' ');
+}
+function vrArrow(fpm) {
+  if (fpm == null || Math.abs(fpm) < 300) return ' ';
+  return fpm > 0 ? '↑' : '↓';
+}
+function emgColor(sq) {
+  if (sq === '7700' || sq === '7500') return C.emergency;
+  if (sq === '7600') return C.nordo;
+  return null;
+}
+
+function drawAircraft(dt) {
+  const nowSec = Date.now() / 1000;
+
+  Object.entries(aircraft).forEach(([icao, ac]) => {
+    if (ac.lat == null || ac.lon == null) return;
+    if (ac.onGround && !showGround) return;
+
+    const pos = getDisplayPos(icao, ac, nowSec, dt);
+    if (!pos) return;
+    if (distNm(pos.lat, pos.lon) > maxRangeNm + 1) return;
+
+    const { x, y } = ll2xy(pos.lat, pos.lon);
+    const isSel   = icao === selectedIcao;
+    const isNew   = flashSet.has(icao);
+    const ec      = emgColor(ac.squawk);
+    const isCoast = (nowSec - (ac.posTime || ac.fetchTime || 0)) > 25;
+
+    const tCol =
+      ec ? ec :
+      isSel ? C.selected :
+      isCoast ? (ac.onGround ? C.groundDot : C.coast) :
+      isNew   ? '#ffffff' :
+      ac.onGround ? C.ground : C.aircraft;
+
+    const bCol =
+      ec ? ec :
+      isSel ? C.selected :
+      isCoast ? C.coastBlk :
+      ac.onGround ? C.ground : C.dataBlock;
+
+    // Track dots
+    if (showTracks) {
+      const hist = tracks[icao];
+      if (hist && hist.length > 0) {
+        ctx.fillStyle = isSel ? 'rgba(255,255,255,0.35)'
+                               : (ac.onGround ? C.groundDot : C.trackDot);
+        hist.forEach(pt => {
+          const p = ll2xy(pt.lat, pt.lon);
+          ctx.fillRect(p.x - 1, p.y - 1, 2, 2);
+        });
+      }
+    }
+
+    // Velocity vector
+    if (showVec && !ac.onGround && ac.hdg != null && ac.spd != null && ac.spd > 0) {
+      const hRad = (ac.hdg - 90) * DEG2RAD;
+      const vLen = (ac.spd / 3600) * VEC_SEC * scale;  // spd in kts → nm/s
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(hRad) * vLen, y + Math.sin(hRad) * vLen);
+      ctx.strokeStyle = isSel ? 'rgba(255,255,255,0.5)' : C.vec;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Selection halo
+    if (isSel) {
+      ctx.beginPath();
+      ctx.arc(x, y, 9, 0, Math.PI*2);
+      ctx.fillStyle = C.selHalo;
+      ctx.fill();
+    }
+
+    // Target symbol
+    ctx.fillStyle   = tCol;
+    ctx.strokeStyle = tCol;
+    ctx.lineWidth   = 1.5;
+
+    if (ac.onGround) {
+      ctx.beginPath();
+      ctx.moveTo(x-3,y-3); ctx.lineTo(x+3,y+3);
+      ctx.moveTo(x+3,y-3); ctx.lineTo(x-3,y+3);
+      ctx.stroke();
+    } else {
+      ctx.fillRect(x-2, y-2, 5, 5);
+    }
+
+    // Emergency ring
+    if (ec && (Date.now() % 800) < 400) {
+      ctx.beginPath();
+      ctx.arc(x, y, 10, 0, Math.PI*2);
+      ctx.strokeStyle = ec;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    // Data block
+    if (!ac.onGround || isSel) {
+      drawDataBlock(x, y, icao, ac, bCol, isSel);
+    }
+  });
+}
+
+function drawDataBlock(x, y, icao, ac, col, isSel) {
+  const cs  = (ac.callsign || '').trim() || icao.toUpperCase();
+  const fl  = fmtFL(ac.alt);
+  const spd = fmtSpd(ac.spd);
+  const arr = vrArrow(ac.vr);
+  const ec  = emgColor(ac.squawk);
+
+  const ox = 10, oy = -5, lh = 11;
+
+  // Leader line
+  ctx.strokeStyle = isSel ? 'rgba(255,255,255,0.3)' : C.leaderLine;
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + ox, y + oy + 4);
+  ctx.stroke();
+
+  if (isSel) {
+    ctx.fillStyle = C.selHalo;
+    ctx.fillRect(x + ox - 2, y + oy - 12, 76, showFullLbl ? 38 : 26);
+  }
+
+  ctx.fillStyle = col;
+  ctx.font = '10px Courier New';
+  ctx.textAlign = 'left';
+  ctx.fillText(cs.substring(0, 8), x + ox, y + oy);
+  ctx.fillText(` ${fl}${arr}`,      x + ox, y + oy + lh);
+  if (showFullLbl) ctx.fillText(`  ${spd}`, x + ox, y + oy + lh * 2);
+
+  if (ec) {
+    const tags = { '7700':'⚠EMRG','7600':'⚠NORDO','7500':'⚠HIJACK' };
+    ctx.fillStyle = ec;
+    ctx.font = 'bold 9px Courier New';
+    ctx.fillText(tags[ac.squawk] || '⚠', x+ox, y+oy + lh*(showFullLbl?3:2)+1);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  COMMON ROUTE HIGHLIGHTING
+//  Draws session-accumulated ghost tracks at low opacity.
+//  Where many aircraft share a corridor the strokes stack up
+//  and the route becomes visible.
+// ═══════════════════════════════════════════════════════════════
+function drawRouteHistory() {
+  if (!showHeat) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(100, 255, 140, 0.07)';
+  ctx.lineWidth   = 1.5;
+  ctx.lineJoin    = 'round';
+  ctx.lineCap     = 'round';
+  Object.values(routeHistory).forEach(pts => {
+    if (pts.length < 2) return;
+    ctx.beginPath();
+    let penUp = true;
+    for (const pt of pts) {
+      if (pt === null) { penUp = true; continue; }
+      const { x, y } = ll2xy(pt.lat, pt.lon);
+      if (penUp) { ctx.moveTo(x, y); penUp = false; }
+      else       { ctx.lineTo(x, y); }
+    }
+    ctx.stroke();
+  });
+  ctx.restore();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  OPTIONAL DATA LAYERS — fetch + draw
+//  All FAA ArcGIS endpoints have CORS *.  OSM Overpass also CORS *.
+//  Data is lazy-fetched on first layer enable and cached for the session.
+// ═══════════════════════════════════════════════════════════════
+
+// Generic FAA ArcGIS feature fetch
+async function fetchLayerFAA(key, service, where, fields, extra) {
+  const L = layerState[key];
+  if (L.data !== null || L.fetching) return;
+  L.fetching = true;
+  const url = `${FAA_BASE}/${service}/FeatureServer/0/query` +
+    `?where=${encodeURIComponent(where)}&outFields=${fields}&${FAA_GEO}${extra || ''}`;
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    L.data = await r.json();
+  } catch(e) {
+    console.warn(`Layer ${key}:`, e.message);
+    L.data = { features: [] };   // mark done so we don't retry on every frame
+  } finally { L.fetching = false; }
+}
+
+// OSM Overpass — coastline for NYC harbor area
+async function fetchGeo() {
+  const L = layerState.geo;
+  if (L.data !== null || L.fetching) return;
+  L.fetching = true;
+  const q = '[out:json][bbox:40.35,-74.35,41.05,-73.45];(way["natural"="coastline"];);out geom;';
+  try {
+    const r = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'data=' + encodeURIComponent(q),
+      signal: AbortSignal.timeout(25000),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    L.data = await r.json();
+  } catch(e) {
+    console.warn('Layer geo:', e.message);
+    L.data = { elements: [] };
+  } finally { L.fetching = false; }
+}
+
+// Dispatch fetch for a layer key
+function ensureLayer(key) {
+  switch(key) {
+    case 'airspace':
+      fetchLayerFAA('airspace', 'Class_Airspace',
+        "CLASS IN ('B','C','D')", 'IDENT,NAME,CLASS,UPPER_VAL,LOWER_VAL'); break;
+    case 'sua':
+      fetchLayerFAA('sua', 'Special_Use_Airspace',
+        '1=1', 'NAME,TYPE_CODE,UPPER_VAL,LOWER_VAL'); break;
+    case 'navaids':
+      fetchLayerFAA('navaids', 'NAVAIDSystem',
+        '1=1', 'IDENT,NAME_TXT,CLASS_TXT'); break;
+    case 'fixes':
+      fetchLayerFAA('fixes', 'DesignatedPoint',
+        "TYPE_CODE NOT IN ('OTHER')", 'IDENT_TXT,TYPE_CODE', '&resultRecordCount=800'); break;
+    case 'obstacles':
+      fetchLayerFAA('obstacles', 'Digital_Obstacle_File',
+        'AGL > 500', 'Type_Code,AGL,AMSL'); break;
+    case 'geo': fetchGeo(); break;
+  }
+}
+
+// ── Draw helper: stroke a GeoJSON ring [[lon,lat], ...] ───────
+function drawGeoRing(ring) {
+  if (!ring || ring.length < 2) return;
+  const {x: x0, y: y0} = ll2xy(ring[0][1], ring[0][0]);
+  ctx.moveTo(x0, y0);
+  for (let i = 1; i < ring.length; i++) {
+    const {x, y} = ll2xy(ring[i][1], ring[i][0]);
+    ctx.lineTo(x, y);
+  }
+}
+
+// ── Airspace class B / C / D ──────────────────────────────────
+function drawAirspace() {
+  const L = layerState.airspace;
+  if (!L.show) return;
+  if (!L.data) { ensureLayer('airspace'); return; }
+  const CC = {
+    B: { s: 'rgba(40,120,255,0.70)',  f: 'rgba(40,120,255,0.05)' },
+    C: { s: 'rgba(200,60,200,0.65)',  f: 'rgba(200,60,200,0.04)' },
+    D: { s: 'rgba(80,160,255,0.55)',  f: 'rgba(80,160,255,0.03)', dash: [5, 4] },
+  };
+  ctx.save();
+  ctx.lineWidth = 1.5;
+  (L.data.features || []).forEach(f => {
+    const p = f.properties || {}, g = f.geometry;
+    if (!g) return;
+    const cc = CC[p.CLASS];
+    if (!cc) return;
+    ctx.setLineDash(cc.dash || []);
+    const polys = g.type === 'Polygon'      ? [g.coordinates]
+                : g.type === 'MultiPolygon' ?  g.coordinates : [];
+    polys.forEach(rings => {
+      ctx.beginPath(); drawGeoRing(rings[0]); ctx.closePath();
+      ctx.fillStyle = cc.f; ctx.fill();
+      ctx.strokeStyle = cc.s; ctx.stroke();
+    });
+    // Label near ring midpoint
+    if (p.IDENT) {
+      const ring = g.type === 'Polygon' ? g.coordinates[0]
+                 : g.coordinates[0]?.[0];
+      if (ring && ring.length) {
+        const [mlon, mlat] = ring[Math.floor(ring.length / 2)];
+        if (distNm(mlat, mlon) < maxRangeNm + 3) {
+          const {x, y} = ll2xy(mlat, mlon);
+          ctx.fillStyle = cc.s;
+          ctx.font = '8px Courier New';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(`${p.CLASS} ${p.IDENT}`, x, y);
+        }
+      }
+    }
+  });
+  ctx.setLineDash([]); ctx.textBaseline = 'alphabetic'; ctx.restore();
+}
+
+// ── Special Use Airspace ───────────────────────────────────────
+function drawSUA() {
+  const L = layerState.sua;
+  if (!L.show) return;
+  if (!L.data) { ensureLayer('sua'); return; }
+  const TC = {
+    R: 'rgba(255,50,50,0.65)',   // Restricted
+    P: 'rgba(255,20,20,0.80)',   // Prohibited
+    W: 'rgba(255,140,20,0.55)',  // Warning
+    D: 'rgba(255,100,20,0.55)',  // Danger
+    M: 'rgba(210,190,0,0.50)',   // MOA
+    A: 'rgba(255,210,0,0.50)',   // Alert
+  };
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 4]);
+  (L.data.features || []).forEach(f => {
+    const g = f.geometry; if (!g) return;
+    const code = (f.properties?.TYPE_CODE || '').charAt(0).toUpperCase();
+    const col  = TC[code] || 'rgba(180,180,180,0.35)';
+    const polys = g.type === 'Polygon'      ? [g.coordinates]
+                : g.type === 'MultiPolygon' ?  g.coordinates : [];
+    polys.forEach(rings => {
+      ctx.beginPath(); drawGeoRing(rings[0]); ctx.closePath();
+      ctx.strokeStyle = col; ctx.stroke();
+    });
+  });
+  ctx.setLineDash([]); ctx.restore();
+}
+
+// ── Navaids (VOR, VORTAC, NDB, DME) ───────────────────────────
+function drawNavaids() {
+  const L = layerState.navaids;
+  if (!L.show) return;
+  if (!L.data) { ensureLayer('navaids'); return; }
+  ctx.save();
+  ctx.lineWidth = 1;
+  (L.data.features || []).forEach(f => {
+    const coords = f.geometry?.coordinates; if (!coords) return;
+    const [lon, lat] = coords;
+    if (distNm(lat, lon) > maxRangeNm + 2) return;
+    const {x, y} = ll2xy(lat, lon);
+    // CLASS_TXT is a string like 'H-VOR/DME', 'L-VORTACW', 'MHW/LOM' (NDB/locator),
+    // 'T-TACAN', 'T-DME'. Coerce defensively — a non-string here previously threw
+    // inside the render loop and blanked the whole scope.
+    const tc  = String(f.properties?.CLASS_TXT ?? '').toUpperCase();
+    const id  = f.properties?.IDENT || '';
+    const isVOR = tc.includes('VOR');
+    const isNDB = tc.includes('NDB') || tc.includes('LOM') || tc.startsWith('MH');
+    ctx.strokeStyle = isVOR ? 'rgba(180,150,255,0.85)' : 'rgba(255,200,100,0.75)';
+    ctx.fillStyle   = isVOR ? 'rgba(180,150,255,0.85)' : 'rgba(255,200,100,0.75)';
+    if (isVOR) {
+      // Hexagon symbol
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i * 60 - 30) * DEG2RAD;
+        i === 0 ? ctx.moveTo(x + Math.cos(a)*7, y + Math.sin(a)*7)
+                : ctx.lineTo(x + Math.cos(a)*7, y + Math.sin(a)*7);
+      }
+      ctx.closePath(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, 2, 0, Math.PI*2); ctx.fill();
+    } else {
+      // NDB / generic: circle + dot
+      ctx.beginPath(); ctx.arc(x, y, isNDB ? 5 : 4, 0, Math.PI*2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, 1.5, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.font = 'bold 8px Courier New';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(id, x, y + 9);
+  });
+  ctx.textBaseline = 'alphabetic'; ctx.restore();
+}
+
+// ── Named fixes / waypoints ────────────────────────────────────
+function drawFixes() {
+  const L = layerState.fixes;
+  if (!L.show) return;
+  if (!L.data) { ensureLayer('fixes'); return; }
+  ctx.save();
+  ctx.strokeStyle = 'rgba(0,200,200,0.55)';
+  ctx.fillStyle   = 'rgba(0,200,200,0.55)';
+  ctx.lineWidth = 1;
+  (L.data.features || []).forEach(f => {
+    const coords = f.geometry?.coordinates; if (!coords) return;
+    const [lon, lat] = coords;
+    if (distNm(lat, lon) > maxRangeNm + 1) return;
+    const {x, y} = ll2xy(lat, lon);
+    const id = f.properties?.IDENT_TXT || '';
+    // Small open triangle
+    ctx.beginPath();
+    ctx.moveTo(x, y - 4); ctx.lineTo(x + 3.5, y + 3); ctx.lineTo(x - 3.5, y + 3);
+    ctx.closePath(); ctx.stroke();
+    ctx.font = '7px Courier New';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(id, x, y + 5);
+  });
+  ctx.textBaseline = 'alphabetic'; ctx.restore();
+}
+
+// ── Tall obstacles (AGL > 500 ft) ─────────────────────────────
+function drawObstacles() {
+  const L = layerState.obstacles;
+  if (!L.show) return;
+  if (!L.data) { ensureLayer('obstacles'); return; }
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,80,80,0.65)';
+  ctx.fillStyle   = 'rgba(255,80,80,0.65)';
+  ctx.lineWidth = 1;
+  (L.data.features || []).forEach(f => {
+    const coords = f.geometry?.coordinates; if (!coords) return;
+    const [lon, lat] = coords;
+    if (distNm(lat, lon) > maxRangeNm + 1) return;
+    const {x, y} = ll2xy(lat, lon);
+    const amsl = Math.round(f.properties?.AMSL || 0);
+    // Tower symbol: vertical line + crossbar
+    ctx.beginPath();
+    ctx.moveTo(x, y - 5); ctx.lineTo(x, y + 3);
+    ctx.moveTo(x - 3, y + 3); ctx.lineTo(x + 3, y + 3);
+    ctx.stroke();
+    if (maxRangeNm <= 25) {
+      ctx.font = '7px Courier New';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(amsl, x + 4, y);
+    }
+  });
+  ctx.textBaseline = 'alphabetic'; ctx.restore();
+}
+
+// ── Coastline (OSM Overpass) ───────────────────────────────────
+function drawGeo() {
+  const L = layerState.geo;
+  if (!L.show) return;
+  if (!L.data) { ensureLayer('geo'); return; }
+  ctx.save();
+  ctx.strokeStyle = 'rgba(0,160,210,0.65)';
+  ctx.lineWidth = 1.5;
+  (L.data.elements || []).forEach(el => {
+    if (el.type !== 'way' || !el.geometry?.length) return;
+    ctx.beginPath();
+    let first = true;
+    for (const nd of el.geometry) {
+      const {x, y} = ll2xy(nd.lat, nd.lon);
+      if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  });
+  ctx.restore();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  RENDER LOOP
+// ═══════════════════════════════════════════════════════════════
+function draw(ts) {
+  const dt = Math.min((ts - lastTs) / 1000, 0.1);  // seconds, capped at 100 ms
+  lastTs = ts;
+  drawBackground();
+  drawRings();
+  drawCenter();
+  drawAirspace();       // class B/C/D polygons (behind all)
+  drawSUA();            // special use airspace
+  drawGeo();            // coastline
+  drawRouteHistory();
+  drawProcedures();
+  drawBrooklyn();
+  drawObstacles();      // tall structures
+  drawAirports();
+  drawNavaids();        // VOR/NDB symbols
+  drawFixes();          // named waypoints
+  drawApproach();       // selected approach overlay (on top of fixes)
+  drawAircraft(dt);
+  document.getElementById('s-time').textContent =
+    new Date().toISOString().slice(11, 19) + 'Z';
+  requestAnimationFrame(draw);
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  ADS-B — opendata.adsb.fi  (free, no auth, 1 req/sec limit)
+//  GET /api/v3/lat/{lat}/lon/{lon}/dist/{nm}
+//  Units: alt_baro=ft, gs=kts, baro_rate=fpm, track=true°
+// ═══════════════════════════════════════════════════════════════
+async function fetchData() {
+  if (fetchPending) return;
+  fetchPending = true;
+  document.getElementById('s-upd').textContent = 'UPDATING…';
+
+  try {
+    const distNm = Math.ceil(maxRangeNm + 2);
+    const url = `/adsb/v3/lat/${CENTER_LAT}/lon/${CENTER_LON}/dist/${distNm}`;
+
+    const resp = await fetch(url, { signal: AbortSignal.timeout(9000) });
+
+    if (resp.status === 429) {
+      document.getElementById('s-upd').textContent = 'RATE LIMITED — WAIT';
+      return;
+    }
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+    const json   = await resp.json();
+    const nowSec = Date.now() / 1000;
+    const seen   = new Set();
+    const nflash = new Set();
+
+    if (json && Array.isArray(json.ac)) {
+      json.ac.forEach(a => {
+        const icao = (a.hex || '').toLowerCase();
+        if (!icao) return;
+        const lat = a.lat ?? null, lon = a.lon ?? null;
+        seen.add(icao);
+
+        if (lat != null && lon != null) {
+          if (!tracks[icao]) tracks[icao] = [];
+          const tr = tracks[icao], last = tr[tr.length-1];
+          if (!last || Math.hypot(last.lat-lat, last.lon-lon) > 0.0004) {
+            tr.push({ lat, lon, t: nowSec });
+            if (tr.length > MAX_TRACKS) tr.shift();
+          }
+        }
+
+        const altRaw   = a.alt_baro;
+        const onGround = altRaw === 'ground';
+        const alt      = typeof altRaw === 'number' ? altRaw : null;  // feet
+
+        nflash.add(icao);
+        aircraft[icao] = {
+          callsign:  (a.flight || '').trim(),
+          lat, lon,
+          alt,                              // feet
+          onGround,
+          spd:      a.gs        ?? null,   // knots
+          hdg:      a.track     ?? null,   // true track degrees
+          vr:       a.baro_rate ?? null,   // ft/min
+          squawk:   a.squawk    || null,
+          posTime:  nowSec - (a.seen_pos || 0),
+          fetchTime: nowSec,
+        };
+
+        // Accumulate airborne positions for common-route highlighting
+        if (!onGround && lat != null && lon != null) {
+          if (!routeHistory[icao]) routeHistory[icao] = [];
+          const rh = routeHistory[icao];
+          // Find last real point (skip null segment-break markers)
+          let lastReal = null;
+          for (let i = rh.length - 1; i >= 0; i--) {
+            if (rh[i] !== null) { lastReal = rh[i]; break; }
+          }
+          if (!lastReal) {
+            rh.push({ lat, lon });
+          } else {
+            const dist = Math.hypot(lastReal.lat - lat, lastReal.lon - lon);
+            if (dist > 0.04) {
+              rh.push(null, { lat, lon });  // large jump → new segment
+            } else if (dist > 0.0002) {
+              rh.push({ lat, lon });
+            }
+          }
+          if (rh.length > 600) rh.splice(0, rh.length - 500);
+        }
+      });
+
+      for (const icao of Object.keys(aircraft)) {
+        if (!seen.has(icao)) {
+          delete aircraft[icao];
+          delete displayPos[icao];
+        }
+      }
+    }
+
+    flashSet = nflash;
+    setTimeout(() => { flashSet = new Set(); }, 1000);
+
+    const airCnt = Object.values(aircraft).filter(a => !a.onGround).length;
+    const gndCnt = Object.values(aircraft).filter(a =>  a.onGround).length;
+    document.getElementById('s-ac').textContent  = `AIR:${airCnt} GND:${gndCnt}`;
+    document.getElementById('s-upd').textContent =
+      `UPD ${new Date().toISOString().slice(11,19)}Z`;
+
+    if (selectedIcao) updateInfoPanel();
+  } catch (err) {
+    console.warn('fetch:', err.message);
+    document.getElementById('s-upd').textContent = `ERR ${err.message.slice(0,20)}`;
+  } finally {
+    fetchPending = false;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  AIRCRAFT TYPE LOOKUP — adsbdb.com public database
+// ═══════════════════════════════════════════════════════════════
+async function fetchAircraftType(icao) {
+  if (icao in acTypeCache) return;       // already fetched (even if null)
+  acTypeCache[icao] = null;              // mark in-flight to prevent duplicate requests
+  try {
+    const resp = await fetch(
+      `https://api.adsbdb.com/v0/aircraft/${icao}`,
+      { signal: AbortSignal.timeout(5000) }
+    );
+    if (!resp.ok) return;
+    const json = await resp.json();
+    const ac   = json?.response?.aircraft;
+    if (ac) {
+      acTypeCache[icao] = {
+        type:     ac.aircraft_type     || null,
+        typeLong: ac.type_longname     || null,
+        reg:      ac.registration      || null,
+        owner:    ac.registered_owner  || null,
+      };
+    }
+  } catch {
+    // network error or timeout — leave as null
+  }
+  // Refresh panel if this icao is still selected
+  if (selectedIcao === icao) updateInfoPanel();
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  INFO PANEL
+// ═══════════════════════════════════════════════════════════════
+function updateInfoPanel() {
+  const ac = aircraft[selectedIcao];
+  if (!ac) {
+    document.getElementById('info').style.display = 'none';
+    selectedIcao = null;
+    return;
+  }
+  const cs    = (ac.callsign || '').trim() || selectedIcao.toUpperCase();
+  const altFt = ac.alt  != null ? Math.round(ac.alt).toLocaleString() + ' ft' : '—';
+  const altFL = ac.alt  != null ? 'FL' + fmtFL(ac.alt) : '—';
+  const spd   = ac.spd  != null ? Math.round(ac.spd) + ' kts' : '—';
+  const vr    = ac.vr   != null ? Math.round(ac.vr)  + ' fpm' : '—';
+  const hdg   = ac.hdg  != null ? Math.round(ac.hdg) + '°' : '—';
+  const d     = ac.lat  != null ? distNm(ac.lat, ac.lon).toFixed(1) + ' nm' : '—';
+  const emgTag = { '7700':'EMERGENCY','7600':'RADIO FAILURE','7500':'HIJACK' }[ac.squawk];
+
+  // Kick off type lookup if not cached; re-renders when complete
+  if (!(selectedIcao in acTypeCache)) fetchAircraftType(selectedIcao);
+  const typeInfo = acTypeCache[selectedIcao];
+  const typeStr  = typeInfo
+    ? (typeInfo.typeLong || typeInfo.type || '—') + (typeInfo.type ? ` (${typeInfo.type})` : '')
+    : (selectedIcao in acTypeCache) ? '—' : 'LOOKING UP…';
+  const regStr   = typeInfo?.reg   || '—';
+  const ownerStr = typeInfo?.owner || '—';
+
+  document.getElementById('i-cs').textContent = cs;
+  document.getElementById('i-body').innerHTML = [
+    `<div class="r"><span class="k">ICAO</span><span class="v">${selectedIcao.toUpperCase()}</span></div>`,
+    `<div class="r"><span class="k">REG</span><span class="v">${regStr}</span></div>`,
+    `<div class="r"><span class="k">TYPE</span><span class="v">${typeStr}</span></div>`,
+    `<div class="r"><span class="k">OPERATOR</span><span class="v">${ownerStr}</span></div>`,
+    `<div class="r" style="margin-top:6px"><span class="k">SQUAWK</span><span class="v">${ac.squawk || '????'}</span></div>`,
+    `<div class="r"><span class="k">ALTITUDE</span><span class="v">${altFL} / ${altFt}</span></div>`,
+    `<div class="r"><span class="k">SPEED</span><span class="v">${spd}</span></div>`,
+    `<div class="r"><span class="k">HEADING</span><span class="v">${hdg}</span></div>`,
+    `<div class="r"><span class="k">VERT RATE</span><span class="v">${vr}</span></div>`,
+    `<div class="r"><span class="k">DIST FROM LGA</span><span class="v">${d}</span></div>`,
+    `<div class="r"><span class="k">ON GROUND</span><span class="v">${ac.onGround?'YES':'NO'}</span></div>`,
+    emgTag ? `<div class="emg">⚠ ${emgTag}</div>` : '',
+  ].join('');
+
+  document.getElementById('info').style.display = 'block';
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  INTERACTION
+// ═══════════════════════════════════════════════════════════════
+function onCanvasClick(e) {
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const HIT = 20;
+
+  let best = null, bestD = HIT;
+  Object.entries(aircraft).forEach(([icao, ac]) => {
+    if (ac.lat == null || ac.lon == null) return;
+    const pos = displayPos[icao] || { lat: ac.lat, lon: ac.lon };
+    const { x, y } = ll2xy(pos.lat, pos.lon);
+    const d = Math.hypot(mx-x, my-y);
+    if (d < bestD) { bestD = d; best = icao; }
+    if (mx>=x+8 && mx<=x+80 && my>=y-18 && my<=y+30) best = icao;
+  });
+
+  selectedIcao = (best && best !== selectedIcao) ? best : null;
+  if (selectedIcao) updateInfoPanel();
+  else document.getElementById('info').style.display = 'none';
+}
+
+// ── Range ─────────────────────────────────────────────────────
+function setRange(idx) {
+  rngIdx     = Math.max(0, Math.min(RANGE_STEPS.length-1, idx));
+  maxRangeNm = RANGE_STEPS[rngIdx];
+  scale      = Math.min(W, H) / 2 / maxRangeNm;
+  document.getElementById('rng-lbl').textContent = `${maxRangeNm}NM`;
+  document.getElementById('s-rng').textContent   = `RNG ${maxRangeNm}NM`;
+  fetchData();
+}
+
+document.getElementById('b-dn').onclick = () => setRange(rngIdx - 1);
+document.getElementById('b-up').onclick = () => setRange(rngIdx + 1);
+
+function togBtn(id, state, on, off) {
+  const b = document.getElementById(id);
+  b.classList.toggle('on', state);
+  b.textContent = state ? on : off;
+}
+
+document.getElementById('b-gnd').onclick  = () => { showGround  = !showGround;  togBtn('b-gnd',  showGround,  'SHOW','HIDE'); };
+document.getElementById('b-trk').onclick  = () => { showTracks  = !showTracks;  togBtn('b-trk',  showTracks,  'ON',  'OFF');  };
+document.getElementById('b-vec').onclick  = () => { showVec     = !showVec;     togBtn('b-vec',  showVec,     '2MIN','OFF');  };
+document.getElementById('b-lbl').onclick  = () => { showFullLbl = !showFullLbl; togBtn('b-lbl',  showFullLbl, 'FULL','MIN');  };
+document.getElementById('b-proc').onclick = () => { showProc    = !showProc;    togBtn('b-proc', showProc,    'SHOW','HIDE'); };
+document.getElementById('b-heat').onclick = () => { showHeat    = !showHeat;    togBtn('b-heat', showHeat,    'ON',  'OFF');  };
+
+function togLayer(key, btnId) {
+  const L = layerState[key];
+  L.show = !L.show;
+  if (L.show && L.data === null) ensureLayer(key);
+  const btn = document.getElementById(btnId);
+  btn.classList.toggle('on', L.show);
+  btn.textContent = L.show ? 'ON' : 'OFF';
+}
+document.getElementById('b-asp').onclick = () => togLayer('airspace',  'b-asp');
+document.getElementById('b-sua').onclick = () => togLayer('sua',       'b-sua');
+document.getElementById('b-nav').onclick = () => togLayer('navaids',   'b-nav');
+document.getElementById('b-fix').onclick = () => togLayer('fixes',     'b-fix');
+document.getElementById('b-obs').onclick = () => togLayer('obstacles', 'b-obs');
+document.getElementById('b-geo').onclick = () => togLayer('geo',       'b-geo');
+
+// ── Approach selector dropdown ────────────────────────────────
+const apprSel = document.getElementById('appr-sel');
+APPROACHES.forEach(a => {
+  const o = document.createElement('option');
+  o.value = a.id;
+  o.textContent = a.label;
+  apprSel.appendChild(o);
+});
+apprSel.onchange = () => {
+  selectedAppr = apprSel.value || null;
+  apprSel.classList.toggle('on', !!selectedAppr);
+};
+
+document.addEventListener('keydown', e => {
+  switch (e.key) {
+    case '+': case '=':  setRange(rngIdx + 1); break;
+    case '-': case '_':  setRange(rngIdx - 1); break;
+    case 'g': case 'G':  document.getElementById('b-gnd').click();  break;
+    case 't': case 'T':  document.getElementById('b-trk').click();  break;
+    case 'v': case 'V':  document.getElementById('b-vec').click();  break;
+    case 'p': case 'P':  document.getElementById('b-proc').click(); break;
+    case 'h': case 'H':  document.getElementById('b-heat').click(); break;
+    case 'a': case 'A':  document.getElementById('b-asp').click();  break;
+    case 's': case 'S':  document.getElementById('b-sua').click();  break;
+    case 'n': case 'N':  document.getElementById('b-nav').click();  break;
+    case 'f': case 'F':  document.getElementById('b-fix').click();  break;
+    case 'o': case 'O':  document.getElementById('b-obs').click();  break;
+    case 'c': case 'C':  document.getElementById('b-geo').click();  break;
+    case 'Escape':
+      selectedIcao = null;
+      document.getElementById('info').style.display = 'none';
+      break;
+  }
+});
+
+// ── Resize ────────────────────────────────────────────────────
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight - 22;
+  cx = W / 2; cy = H / 2;
+  scale = Math.min(W, H) / 2 / maxRangeNm;
+}
+window.addEventListener('resize', resize);
+
+// ═══════════════════════════════════════════════════════════════
+//  INIT
+// ═══════════════════════════════════════════════════════════════
+canvas = document.getElementById('radar');
+ctx    = canvas.getContext('2d');
+canvas.addEventListener('click', onCanvasClick);
+
+resize();
+requestAnimationFrame(draw);
+fetchData();
+setInterval(fetchData, FETCH_MS);
+</script>
+</body>
+</html>
